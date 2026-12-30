@@ -1,37 +1,51 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Scanner from "./Scanner";
 import Login from "./Login";
 import Bill from "./Bill";
-import QRPayment from "./QRPayment";
+import ItemModal from "./ItemModal";
+import LooseBarcodes from "./LooseBarcodes";
+import { LOOSE_ITEMS } from "./looseItems";
 import { supabase } from "./supabase";
 import "./App.css";
-import LooseBarcodes from "./LooseBarcodes";
 
+const manualCode = (name) => "MANUAL_" + name.trim().toLowerCase().replace(/\s+/g, "_");
+
+const parseTime = (ts) =>
+  new Date(ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z");
 
 function App() {
   const [shop, setShop] = useState(null);
   const [activeTab, setActiveTab] = useState("billing");
   const [billItems, setBillItems] = useState([]);
   const [showScanner, setShowScanner] = useState(false);
-  const [todayTotal, setTodayTotal] = useState(0);
-  const [bills, setBills] = useState([]);
+  const [looking, setLooking] = useState(false);
+  const [modal, setModal] = useState(null);
+  const [quickItems, setQuickItems] = useState([]);
   const [productList, setProductList] = useState([]);
+  const [showBill, setShowBill] = useState(false);
+  const [showLooseBarcodes, setShowLooseBarcodes] = useState(false);
+  const [lastBillItems, setLastBillItems] = useState([]);
+  const [lastTotal, setLastTotal] = useState(0);
+  const [editingItem, setEditingItem] = useState(null);
+  const [editPrice, setEditPrice] = useState("");
+  const [saving, setSaving] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [passwordInput, setPasswordInput] = useState("");
   const [wrongPassword, setWrongPassword] = useState(false);
-  const [showBill, setShowBill] = useState(false);
-  const [lastBillItems, setLastBillItems] = useState([]);
-  const [lastTotal, setLastTotal] = useState(0);
-  const [showQR, setShowQR] = useState(false);
-  const [onlineTotal, setOnlineTotal] = useState(0);
-  const [cashTotal, setCashTotal] = useState(0);
-  const [editingItem, setEditingItem] = useState(null);
-  const [editPrice, setEditPrice] = useState("");
-  const [showLooseBarcodes, setShowLooseBarcodes] = useState(false);
+  const [todayBills, setTodayBills] = useState([]);
+  const [adminBarcode, setAdminBarcode] = useState("");
+  const [adminName, setAdminName] = useState("");
+  const [adminPrice, setAdminPrice] = useState("");
+  const scanLock = useRef(false);
+
   useEffect(() => {
     const saved = localStorage.getItem("kirana-shop");
     if (saved) setShop(JSON.parse(saved));
   }, []);
+
+  useEffect(() => {
+    if (shop) loadQuickItems();
+  }, [shop]);
 
   const handleLogin = (shopData) => {
     localStorage.setItem("kirana-shop", JSON.stringify(shopData));
@@ -41,104 +55,21 @@ function App() {
   const handleLogout = () => {
     localStorage.removeItem("kirana-shop");
     setShop(null);
+    setBillItems([]);
   };
 
-  const addItemToBill = (barcode, name, price) => {
+  /* ---------- bill helpers ---------- */
+  const addItemToBill = (barcode, name, price, qty = 1) => {
     setBillItems((prev) => {
       const existing = prev.find((i) => i.barcode === barcode);
       if (existing) {
         return prev.map((i) =>
-          i.barcode === barcode ? { ...i, qty: i.qty + 1 } : i
+          i.barcode === barcode ? { ...i, qty: i.qty + qty } : i
         );
       }
-      return [...prev, { barcode, name, price, qty: 1 }];
+      return [...prev, { barcode, name, price, qty }];
     });
   };
-
-  const promptPrice = async (barcode, suggestedName) => {
-    const name = window.prompt(`Product name:`, suggestedName || "");
-    if (!name) return;
-    const price = parseFloat(window.prompt(`Price (₹):`));
-    if (isNaN(price)) return;
-    await supabase.from("products").insert([{ barcode, name, price, shop_id: shop.id }]);
-    addItemToBill(barcode, name, price);
-  };
-
-  const handleScan = async (barcode) => {
-  setShowScanner(false);
-
-  const { data: localProduct } = await supabase
-    .from("products").select("*")
-    .eq("barcode", barcode)
-    .eq("shop_id", shop.id)
-    .single();
-
-  if (localProduct) {
-    if (localProduct.is_loose) {
-      handleLooseItem(barcode, localProduct.name, localProduct.price, localProduct.unit);
-    } else {
-      addItemToBill(barcode, localProduct.name, localProduct.price);
-    }
-    return;
-  }
-
-  const { data: masterProduct } = await supabase
-    .from("master_products").select("*")
-    .eq("barcode", barcode)
-    .single();
-
-  if (masterProduct) {
-    if (masterProduct.is_loose) {
-      const rate = parseFloat(window.prompt(
-        `Set your rate for ${masterProduct.name} (per ${masterProduct.unit}):`
-      ));
-      if (isNaN(rate)) return;
-      await supabase.from("products").insert([{
-        barcode,
-        name: masterProduct.name,
-        price: rate,
-        shop_id: shop.id,
-        is_loose: true,
-        unit: masterProduct.unit
-      }]);
-      handleLooseItem(barcode, masterProduct.name, rate, masterProduct.unit);
-    } else {
-      addItemToBill(barcode, masterProduct.name, masterProduct.price);
-    }
-    return;
-  }
-
-  try {
-    const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${barcode}.json`);
-    const data = await res.json();
-    if (data.status === 1) {
-      promptDetails(barcode, data.product.product_name || "");
-    } else {
-      promptDetails(barcode, "");
-    }
-  } catch {
-    promptDetails(barcode, "");
-  }
-};
-
-const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
-  const qty = parseFloat(window.prompt(
-    `${name}\nRate: ₹${ratePerUnit}/${unit}\n\nEnter quantity (${unit}):`
-  ));
-  if (isNaN(qty) || qty <= 0) return;
-  const price = Math.round(ratePerUnit * qty * 100) / 100;
-  const uniqueBarcode = barcode + "_" + Date.now();
-  setBillItems((prev) => [
-    ...prev,
-    {
-      barcode: uniqueBarcode,
-      name: `${name} (${qty}${unit})`,
-      price,
-      qty: 1,
-      isLoose: true
-    }
-  ]);
-};
 
   const changeQty = (barcode, delta) => {
     setBillItems((prev) =>
@@ -152,117 +83,231 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
     setBillItems((prev) => prev.filter((i) => i.barcode !== barcode));
   };
 
-  const total = billItems.reduce((s, i) => s + i.price * i.qty, 0);
+  const total =
+    Math.round(billItems.reduce((s, i) => s + i.price * i.qty, 0) * 100) / 100;
 
-  const finalizeBill = async (paymentType) => {
-  if (billItems.length === 0) return;
-  await saveBill(paymentType);
-};
+  /* ---------- scanning ---------- */
+  const handleScan = async (barcode) => {
+    if (scanLock.current) return;
+    scanLock.current = true;
+    setTimeout(() => { scanLock.current = false; }, 1500);
+    setShowScanner(false);
 
+    // 1. Loose category barcode (rice, sugar, dal ...)
+    const loose = LOOSE_ITEMS.find((l) => l.barcode === barcode);
+    if (loose) {
+      setModal({ mode: "loose", loose });
+      return;
+    }
+
+    setLooking(true);
+    try {
+      // 2. This shop's own saved products
+      const own = await supabase
+        .from("products").select("*")
+        .eq("barcode", barcode).eq("shop_id", shop.id)
+        .maybeSingle();
+      if (own.error) throw own.error;
+      if (own.data) {
+        addItemToBill(barcode, own.data.name, own.data.price);
+        return;
+      }
+
+      // 3. Shared master database
+      const master = await supabase
+        .from("master_products").select("*")
+        .eq("barcode", barcode)
+        .maybeSingle();
+      if (master.error) throw master.error;
+      if (master.data) {
+        if (master.data.is_loose) {
+          setModal({
+            mode: "loose",
+            loose: { barcode, name: master.data.name, unit: master.data.unit || "kg" },
+          });
+        } else {
+          addItemToBill(barcode, master.data.name, master.data.price);
+        }
+        return;
+      }
+
+      // 4. Unknown: try to suggest a name from the internet, then ask once
+      let suggested = "";
+      try {
+        const res = await fetch(
+          `https://world.openfoodfacts.org/api/v0/product/${barcode}.json`
+        );
+        const data = await res.json();
+        if (data.status === 1) suggested = data.product.product_name || "";
+      } catch {
+        /* ignore - user can type the name */
+      }
+      setModal({ mode: "new", barcode, name: suggested });
+    } catch (err) {
+      alert("Could not reach the server: " + err.message);
+    } finally {
+      setLooking(false);
+    }
+  };
+
+  /* ---------- modal save handlers ---------- */
+  const saveNewProduct = async ({ name, price }) => {
+    const barcode = modal.barcode;
+    setModal(null);
+    addItemToBill(barcode, name, price);
+    const { error } = await supabase
+      .from("master_products")
+      .upsert([{ barcode, name, price, is_loose: false }], { onConflict: "barcode" });
+    if (error) alert("Added to the bill, but could not save for next time: " + error.message);
+  };
+
+  const variantsKey = (barcode) => `kq-variants-${shop.id}-${barcode}`;
+  const loadVariants = (barcode) => {
+    try {
+      return JSON.parse(localStorage.getItem(variantsKey(barcode))) || [];
+    } catch {
+      return [];
+    }
+  };
+
+  const saveLoose = ({ name, rate, qty, unit, baseUnit, total: lineTotal }) => {
+    const barcode = modal.loose.barcode;
+    const list = loadVariants(barcode).filter(
+      (v) => !(v.name === name && v.rate === rate)
+    );
+    list.unshift({ name, rate });
+    localStorage.setItem(variantsKey(barcode), JSON.stringify(list.slice(0, 6)));
+
+    setBillItems((prev) => [
+      ...prev,
+      {
+        barcode: `${barcode}_${Date.now()}`,
+        name: `${name} ${qty} ${unit} (₹${rate}/${baseUnit})`,
+        price: lineTotal,
+        qty: 1,
+        isLoose: true,
+      },
+    ]);
+    setModal(null);
+  };
+
+  const saveManual = async ({ name, price, qty, remember }) => {
+    const barcode = manualCode(name);
+    setModal(null);
+    addItemToBill(barcode, name, price, qty);
+    if (remember) {
+      const { error } = await supabase
+        .from("products")
+        .upsert([{ barcode, name, price, shop_id: shop.id }], { onConflict: "shop_id,barcode" });
+      if (error) alert("Added to the bill, but could not save to quick list: " + error.message);
+      else loadQuickItems();
+    }
+  };
+
+  const loadQuickItems = async () => {
+    if (!shop) return;
+    const { data } = await supabase
+      .from("products").select("*")
+      .eq("shop_id", shop.id)
+      .like("barcode", "MANUAL%")
+      .order("name");
+    setQuickItems(data || []);
+  };
+
+  /* ---------- saving the bill ---------- */
   const saveBill = async (paymentType) => {
+    if (billItems.length === 0 || saving) return;
+    setSaving(true);
     const { error } = await supabase.from("bills").insert([{
-      total, subtotal: total, gst: 0,
-      items: billItems, shop_id: shop.id,
+      total,
+      subtotal: total,
+      gst: 0,
+      items: billItems,
+      shop_id: shop.id,
       payment_type: paymentType,
     }]);
+    setSaving(false);
     if (error) { alert("Error saving bill: " + error.message); return; }
-    setTodayTotal((prev) => prev + total);
-    setOnlineTotal((prev) => paymentType === "online" ? prev + total : prev);
-    setCashTotal((prev) => paymentType === "cash" ? prev + total : prev);
-    setBills((prev) => [
-      { time: new Date().toLocaleTimeString(), amount: total, items: billItems.length, paymentType },
-      ...prev,
-    ]);
     setLastBillItems([...billItems]);
     setLastTotal(total);
     setBillItems([]);
-    setShowQR(false);
     setShowBill(true);
   };
 
-  const saveUPI = async () => {
-    const upiId = document.getElementById("upi-id").value.trim();
-    if (!upiId) return;
-    const { error } = await supabase.from("shops")
-      .update({ upi_id: upiId })
-      .eq("id", shop.id);
-    if (error) { alert("Error: " + error.message); return; }
-    const updated = { ...shop, upi_id: upiId };
-    localStorage.setItem("kirana-shop", JSON.stringify(updated));
-    setShop(updated);
-    alert("UPI ID saved!");
-  };
-
-  const loadProducts = async () => {
-    const { data } = await supabase.from("products").select("*")
-      .eq("shop_id", shop.id).order("name");
-    if (data) setProductList(data);
-  };
-
-  const addProduct = async () => {
-    const barcode = document.getElementById("admin-barcode").value.trim();
-    const name = document.getElementById("admin-name").value.trim();
-    const price = parseFloat(document.getElementById("admin-price").value);
-    if (!barcode || !name || isNaN(price)) { alert("Please fill in all fields!"); return; }
-    const { error } = await supabase.from("products").upsert([{ barcode, name, price, shop_id: shop.id }]);
-    if (error) { alert("Error: " + error.message); return; }
-    document.getElementById("admin-barcode").value = "";
-    document.getElementById("admin-name").value = "";
-    document.getElementById("admin-price").value = "";
-    alert(name + " saved!");
-    loadProducts();
-  };
-  const addMasterProduct = async () => {
-  const barcode = document.getElementById("master-barcode").value.trim();
-  const name = document.getElementById("master-name").value.trim();
-  const isLoose = document.getElementById("master-loose").checked;
-  const unit = document.getElementById("master-unit").value;
-  const price = isLoose ? 0 : parseFloat(document.getElementById("master-price").value);
-
-  if (!barcode || !name) { alert("Please fill in all fields!"); return; }
-  if (!isLoose && isNaN(price)) { alert("Please enter price!"); return; }
-
-  const { error } = await supabase.from("master_products").upsert([{
-    barcode, name, price, is_loose: isLoose, unit
-  }]);
-  if (error) { alert("Error: " + error.message); return; }
-
-  document.getElementById("master-barcode").value = "";
-  document.getElementById("master-name").value = "";
-  document.getElementById("master-price").value = "";
-  document.getElementById("master-loose").checked = false;
-  alert(name + " added to master database!");
-};
-  const deleteProduct = async (id) => {
-    await supabase.from("products").delete().eq("id", id);
-    loadProducts();
+  /* ---------- sales (loaded from database) ---------- */
+  const loadTodaySales = async () => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const { data, error } = await supabase
+      .from("bills").select("*")
+      .eq("shop_id", shop.id)
+      .gte("created_at", start.toISOString())
+      .order("created_at", { ascending: false });
+    if (error) { alert("Could not load sales: " + error.message); return; }
+    setTodayBills(data || []);
   };
 
   const checkPassword = () => {
-  if (passwordInput === shop.password) {
-    setShowSummary(true); setWrongPassword(false);
-  } else { setWrongPassword(true); }
+    if (passwordInput === shop.password) {
+      setShowSummary(true);
+      setWrongPassword(false);
+      loadTodaySales();
+    } else {
+      setWrongPassword(true);
+    }
   };
-  if (showLooseBarcodes) return (
-  <LooseBarcodes onClose={() => setShowLooseBarcodes(false)} />
-);
+
+  const todayTotal = todayBills.reduce((s, b) => s + Number(b.total), 0);
+  const onlineTotal = todayBills
+    .filter((b) => b.payment_type === "online")
+    .reduce((s, b) => s + Number(b.total), 0);
+  const cashTotal = todayTotal - onlineTotal;
+
+  /* ---------- admin ---------- */
+  const loadProducts = async () => {
+    const { data } = await supabase
+      .from("products").select("*")
+      .eq("shop_id", shop.id).order("name");
+    setProductList(data || []);
+  };
+
+  const addProduct = async () => {
+    const name = adminName.trim();
+    const price = parseFloat(adminPrice);
+    if (!name || isNaN(price)) { alert("Please enter the name and price"); return; }
+    const barcode = adminBarcode.trim() || manualCode(name);
+    const { error } = await supabase
+      .from("products")
+      .upsert([{ barcode, name, price, shop_id: shop.id }], { onConflict: "shop_id,barcode" });
+    if (error) { alert("Error: " + error.message); return; }
+    setAdminBarcode(""); setAdminName(""); setAdminPrice("");
+    loadProducts();
+    loadQuickItems();
+  };
+
+  const deleteProduct = async (id) => {
+    await supabase.from("products").delete().eq("id", id);
+    loadProducts();
+    loadQuickItems();
+  };
+
+  /* ---------- screens ---------- */
   if (!shop) return <Login onLogin={handleLogin} />;
 
-  if (showQR) return (
-    <QRPayment
-      shop={shop}
-      total={total}
-      onConfirm={() => saveBill("online")}
-      onCancel={() => setShowQR(false)}
-    />
-  );
+  if (showLooseBarcodes) {
+    return <LooseBarcodes onClose={() => setShowLooseBarcodes(false)} />;
+  }
 
-  if (showBill) return (
-    <Bill shop={shop} items={lastBillItems} total={lastTotal} onClose={() => setShowBill(false)} />
-  );
+  if (showBill) {
+    return (
+      <Bill shop={shop} items={lastBillItems} total={lastTotal} onClose={() => setShowBill(false)} />
+    );
+  }
 
   return (
     <div className="app">
+      {looking && <div className="toast">Looking up product…</div>}
+
       <div className="header">
         <div>
           <h1>🛒 {shop.shop_name}</h1>
@@ -273,18 +318,46 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
 
       <div className="tabs">
         <button className={activeTab === "billing" ? "tab active" : "tab"} onClick={() => setActiveTab("billing")}>🧾 Bill</button>
-        <button className={activeTab === "summary" ? "tab active" : "tab"} onClick={() => { setActiveTab("summary"); setShowSummary(false); setPasswordInput(""); }}>📊 Sales</button>
-        <button className={activeTab === "admin" ? "tab active" : "tab"} onClick={() => { setActiveTab("admin"); loadProducts(); }}>⚙️ Admin</button>
+        <button
+          className={activeTab === "summary" ? "tab active" : "tab"}
+          onClick={() => { setActiveTab("summary"); setShowSummary(false); setPasswordInput(""); setWrongPassword(false); }}
+        >📊 Sales</button>
+        <button
+          className={activeTab === "admin" ? "tab active" : "tab"}
+          onClick={() => { setActiveTab("admin"); loadProducts(); }}
+        >⚙️ Admin</button>
       </div>
 
       <div className="content">
-
+        {/* ---------------- BILL TAB ---------------- */}
         {activeTab === "billing" && (
           <div>
             {showScanner && <Scanner onScan={handleScan} />}
             <button className="scan-btn" onClick={() => setShowScanner(!showScanner)}>
               {showScanner ? "✕ Close Scanner" : "📷 Scan Barcode"}
             </button>
+
+            <button className="outline-btn" onClick={() => setModal({ mode: "manual" })}>
+              ➕ Item without barcode
+            </button>
+
+            {quickItems.length > 0 && (
+              <div className="quick-wrap">
+                <p className="quick-title">Quick items</p>
+                <div className="chips">
+                  {quickItems.map((q) => (
+                    <button
+                      key={q.id}
+                      className="chip"
+                      onClick={() => addItemToBill(q.barcode, q.name, q.price)}
+                    >
+                      {q.name} · ₹{q.price}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {billItems.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-icon">🛍️</div>
@@ -294,87 +367,101 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
             ) : (
               <div className="bill-list">
                 {billItems.map((item) => (
-  <div className="bill-item" key={item.barcode}>
-    <div className="item-info">
-      <p className="item-name">{item.name}</p>
-      {editingItem === item.barcode ? (
-        <div style={{display:"flex", gap:"6px", alignItems:"center", marginTop:"4px"}}>
-          <span style={{fontSize:"12px"}}>₹</span>
-          <input
-            type="number"
-            value={editPrice}
-            onChange={(e) => setEditPrice(e.target.value)}
-            style={{width:"70px", padding:"3px 6px", border:"1px solid #1a472a", borderRadius:"6px", fontSize:"13px"}}
-            autoFocus
-          />
-          <button
-            onClick={() => {
-              const newPrice = parseFloat(editPrice);
-              if (!isNaN(newPrice)) {
-                setBillItems((prev) => prev.map((i) =>
-                  i.barcode === item.barcode ? { ...i, price: newPrice } : i
-                ));
-              }
-              setEditingItem(null);
-            }}
-            style={{background:"#1a472a", color:"white", border:"none", borderRadius:"6px", padding:"3px 8px", fontSize:"12px", cursor:"pointer"}}
-          >
-            ✓
-          </button>
-          <button
-            onClick={() => setEditingItem(null)}
-            style={{background:"#eee", border:"none", borderRadius:"6px", padding:"3px 8px", fontSize:"12px", cursor:"pointer"}}
-          >
-            ✕
-          </button>
-        </div>
-      ) : (
-        <p className="item-price" onClick={() => { setEditingItem(item.barcode); setEditPrice(item.price.toString()); }} style={{cursor:"pointer"}}>
-          ₹{item.price} × {item.qty} <span style={{color:"#1a472a", fontSize:"11px"}}>✏️ edit</span>
-        </p>
-      )}
-    </div>
-    <div className="qty-ctrl">
-      <button onClick={() => changeQty(item.barcode, -1)}>−</button>
-      <span>{item.qty}</span>
-      <button onClick={() => changeQty(item.barcode, 1)}>+</button>
-    </div>
-    <div className="item-total">₹{item.price * item.qty}</div>
-    <button className="remove-btn" onClick={() => removeItem(item.barcode)}>×</button>
-  </div>
-))}
+                  <div className="bill-item" key={item.barcode}>
+                    <div className="item-info">
+                      <p className="item-name">{item.name}</p>
+                      {!item.isLoose &&
+                        (editingItem === item.barcode ? (
+                          <div style={{ display: "flex", gap: "6px", alignItems: "center", marginTop: "4px" }}>
+                            <span style={{ fontSize: "12px" }}>₹</span>
+                            <input
+                              type="number"
+                              value={editPrice}
+                              onChange={(e) => setEditPrice(e.target.value)}
+                              style={{ width: "70px", padding: "3px 6px", border: "1px solid #1a472a", borderRadius: "6px", fontSize: "13px", color: "#222" }}
+                              autoFocus
+                            />
+                            <button
+                              onClick={() => {
+                                const newPrice = parseFloat(editPrice);
+                                if (!isNaN(newPrice)) {
+                                  setBillItems((prev) =>
+                                    prev.map((i) =>
+                                      i.barcode === item.barcode ? { ...i, price: newPrice } : i
+                                    )
+                                  );
+                                }
+                                setEditingItem(null);
+                              }}
+                              style={{ background: "#1a472a", color: "white", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", cursor: "pointer" }}
+                            >✓</button>
+                            <button
+                              onClick={() => setEditingItem(null)}
+                              style={{ background: "#eee", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", cursor: "pointer" }}
+                            >✕</button>
+                          </div>
+                        ) : (
+                          <p
+                            className="item-price"
+                            style={{ cursor: "pointer" }}
+                            onClick={() => { setEditingItem(item.barcode); setEditPrice(String(item.price)); }}
+                          >
+                            ₹{item.price} × {item.qty}{" "}
+                            <span style={{ color: "#1a472a", fontSize: "11px" }}>✏️ edit</span>
+                          </p>
+                        ))}
+                    </div>
+                    {!item.isLoose && (
+                      <div className="qty-ctrl">
+                        <button onClick={() => changeQty(item.barcode, -1)}>−</button>
+                        <span>{item.qty}</span>
+                        <button onClick={() => changeQty(item.barcode, 1)}>+</button>
+                      </div>
+                    )}
+                    <div className="item-total">₹{Math.round(item.price * item.qty * 100) / 100}</div>
+                    <button className="remove-btn" onClick={() => removeItem(item.barcode)}>×</button>
+                  </div>
+                ))}
+
                 <div className="bill-footer">
                   <div className="bill-total-row">
                     <span>Total Amount</span>
                     <span className="big-total">₹{total}</span>
                   </div>
-                  <p style={{fontSize:"13px", color:"#888", marginBottom:"10px", textAlign:"center"}}>
+                  <p style={{ fontSize: "13px", color: "#888", marginBottom: "10px", textAlign: "center" }}>
                     How is the customer paying?
                   </p>
                   <div className="action-row">
-                    <button className="pay-cash-btn" onClick={() => finalizeBill("cash")}>💵 Cash</button>
-                    <button className="pay-online-btn" onClick={() => finalizeBill("online")}>📱 Online</button>
+                    <button className="pay-cash-btn" disabled={saving} onClick={() => saveBill("cash")}>💵 Cash</button>
+                    <button className="pay-online-btn" disabled={saving} onClick={() => saveBill("online")}>📱 Online</button>
                   </div>
-                  <button className="clear-btn" style={{width:"100%", marginTop:"10px"}} onClick={() => setBillItems([])}>
-                    Clear Bill
-                  </button>
+                  <button
+                    className="clear-btn"
+                    style={{ width: "100%", marginTop: "10px" }}
+                    onClick={() => setBillItems([])}
+                  >Clear Bill</button>
                 </div>
               </div>
             )}
           </div>
         )}
 
+        {/* ---------------- SALES TAB ---------------- */}
         {activeTab === "summary" && (
           <div>
             {!showSummary ? (
               <div className="password-box">
                 <div className="lock-icon">🔒</div>
                 <p className="lock-title">Owner Access Only</p>
-                <p className="lock-sub">Enter your password to view sales</p>
-                <input type="password" placeholder="Enter password" value={passwordInput}
+                <p className="lock-sub">Enter your shop password to view sales</p>
+                <input
+                  type="password"
+                  placeholder="Enter password"
+                  value={passwordInput}
                   onChange={(e) => setPasswordInput(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && checkPassword()}
-                  className="password-input" />
+                  className="password-input"
+                />
                 {wrongPassword && <p className="wrong-pass">Wrong password!</p>}
                 <button className="generate-btn" onClick={checkPassword}>View Sales →</button>
               </div>
@@ -382,32 +469,36 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
               <div>
                 <div className="summary-total">
                   <p className="summary-label">Total collected today</p>
-                  <p className="summary-amount">₹{todayTotal}</p>
-                  <p className="summary-bills">{bills.length} bills generated</p>
+                  <p className="summary-amount">₹{Math.round(todayTotal * 100) / 100}</p>
+                  <p className="summary-bills">{todayBills.length} bills generated</p>
                   <div className="payment-split">
                     <div className="split-item">
                       <span className="split-icon">💵</span>
                       <span className="split-label">Cash</span>
-                      <span className="split-amt">₹{cashTotal}</span>
+                      <span className="split-amt">₹{Math.round(cashTotal * 100) / 100}</span>
                     </div>
                     <div className="split-divider"></div>
                     <div className="split-item">
                       <span className="split-icon">📱</span>
                       <span className="split-label">Online</span>
-                      <span className="split-amt">₹{onlineTotal}</span>
+                      <span className="split-amt">₹{Math.round(onlineTotal * 100) / 100}</span>
                     </div>
                   </div>
                 </div>
-                {bills.length === 0 ? (
+                {todayBills.length === 0 ? (
                   <p className="placeholder-text">No bills yet today</p>
                 ) : (
-                  bills.map((b, i) => (
-                    <div className="bill-item" key={i}>
+                  todayBills.map((b) => (
+                    <div className="bill-item" key={b.id}>
                       <div className="item-info">
-                        <p className="item-name">{b.items} items · {b.paymentType === "online" ? "📱 Online" : "💵 Cash"}</p>
-                        <p className="item-price">{b.time}</p>
+                        <p className="item-name">
+                          {(b.items || []).length} items · {b.payment_type === "online" ? "📱 Online" : "💵 Cash"}
+                        </p>
+                        <p className="item-price">
+                          {parseTime(b.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+                        </p>
                       </div>
-                      <div className="item-total">₹{b.amount}</div>
+                      <div className="item-total">₹{b.total}</div>
                     </div>
                   ))
                 )}
@@ -416,37 +507,47 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
           </div>
         )}
 
+        {/* ---------------- ADMIN TAB ---------------- */}
         {activeTab === "admin" && (
           <div>
-            <p className="admin-heading">Manage your shop settings</p>
-            <button
-  style={{width:"100%", marginBottom:"16px", padding:"12px", border:"2px solid #1a472a", color:"#1a472a", background:"white", borderRadius:"12px", fontSize:"14px", fontWeight:"600", cursor:"pointer"}}
-  onClick={() => setShowLooseBarcodes(true)}
->
-  🏷️ View & Print Loose Item Barcodes
-</button>
+            <p className="admin-heading">Manage your shop</p>
+            <button className="outline-btn" onClick={() => setShowLooseBarcodes(true)}>
+              🏷️ View & Print Loose Item Barcodes
+            </button>
+
             <div className="admin-form">
-              <p style={{fontSize:"13px", fontWeight:"600", marginBottom:"4px"}}>Your UPI ID</p>
-              <div style={{display:"flex", gap:"8px", marginBottom:"16px"}}>
-                <input id="upi-id" placeholder="e.g. shopname@upi" defaultValue={shop.upi_id || ""} />
-                <button className="generate-btn" style={{flex:"0 0 auto", padding:"11px 16px"}} onClick={saveUPI}>Save</button>
-              </div>
-              <p style={{fontSize:"13px", fontWeight:"600", marginBottom:"4px"}}>Add Products</p>
-              <input id="admin-barcode" placeholder="Barcode number" type="number" />
-              <input id="admin-name" placeholder="Product name (e.g. Boost 500ml)" />
-              <input id="admin-price" placeholder="Price (₹)" type="number" />
-              <button className="generate-btn" onClick={addProduct}>+ Add Product</button>
+              <p style={{ fontSize: "13px", fontWeight: "600" }}>Add your own item</p>
+              <input
+                placeholder="Barcode (leave empty if item has no barcode)"
+                value={adminBarcode}
+                onChange={(e) => setAdminBarcode(e.target.value)}
+              />
+              <input
+                placeholder="Item name (e.g. Matchbox)"
+                value={adminName}
+                onChange={(e) => setAdminName(e.target.value)}
+              />
+              <input
+                placeholder="Price (₹)"
+                type="number"
+                value={adminPrice}
+                onChange={(e) => setAdminPrice(e.target.value)}
+              />
+              <button className="generate-btn" onClick={addProduct}>+ Add Item</button>
             </div>
+
             <div style={{ marginTop: "20px" }}>
-              <p className="admin-list-title">Saved Products ({productList.length})</p>
+              <p className="admin-list-title">Your saved items ({productList.length})</p>
               {productList.length === 0 ? (
-                <p className="placeholder-text">No products added yet</p>
+                <p className="placeholder-text">No items saved yet</p>
               ) : (
                 productList.map((p) => (
                   <div className="bill-item" key={p.id}>
                     <div className="item-info">
                       <p className="item-name">{p.name}</p>
-                      <p className="item-price">{p.barcode}</p>
+                      <p className="item-price">
+                        {p.barcode.startsWith("MANUAL") ? "No barcode" : p.barcode}
+                      </p>
                     </div>
                     <div className="item-total">₹{p.price}</div>
                     <button className="remove-btn" onClick={() => deleteProduct(p.id)}>×</button>
@@ -454,45 +555,23 @@ const handleLooseItem = (barcode, name, ratePerUnit, unit) => {
                 ))
               )}
             </div>
-           <div style={{marginTop:"20px"}}>
-  <p className="admin-list-title">Master Product Database</p>
-  <p style={{fontSize:"12px", color:"#888", marginBottom:"10px"}}>
-    Products here are available to ALL shops
-  </p>
-  <div className="admin-form">
-    <input id="master-barcode" placeholder="Barcode (e.g. LOOSE001 or scan)" type="text" />
-    <input id="master-name" placeholder="Product name (e.g. Rice, Maggi)" />
-    <div style={{display:"flex", alignItems:"center", gap:"10px", padding:"8px 0"}}>
-      <input id="master-loose" type="checkbox" style={{width:"18px", height:"18px"}}
-        onChange={(e) => {
-          document.getElementById("master-price-div").style.display = e.target.checked ? "none" : "block";
-          document.getElementById("master-unit-div").style.display = e.target.checked ? "block" : "none";
-        }}
-      />
-      <label htmlFor="master-loose" style={{fontSize:"14px"}}>
-        Loose item (rice, dal, sugar etc.)
-      </label>
-    </div>
-    <div id="master-unit-div" style={{display:"none"}}>
-      <select id="master-unit" style={{padding:"11px 14px", border:"1.5px solid #e8e8e8", borderRadius:"10px", fontSize:"14px", background:"#fafafa", width:"100%"}}>
-        <option value="kg">kg</option>
-        <option value="g">grams</option>
-        <option value="litre">litre</option>
-        <option value="ml">ml</option>
-      </select>
-    </div>
-    <div id="master-price-div">
-      <input id="master-price" placeholder="MRP Price (₹) — for packed items" type="number" />
-    </div>
-    <button className="generate-btn" onClick={addMasterProduct}>
-      + Add to Master Database
-    </button>
-  </div>
-</div>
           </div>
         )}
-
       </div>
+
+      {modal && (
+        <ItemModal
+          mode={modal.mode}
+          barcode={modal.barcode}
+          defaultName={modal.name || ""}
+          loose={modal.loose}
+          variants={modal.mode === "loose" ? loadVariants(modal.loose.barcode) : []}
+          onClose={() => setModal(null)}
+          onSave={
+            modal.mode === "new" ? saveNewProduct : modal.mode === "loose" ? saveLoose : saveManual
+          }
+        />
+      )}
     </div>
   );
 }

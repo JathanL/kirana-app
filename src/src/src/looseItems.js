@@ -1,0 +1,17 @@
+export const LOOSE_ITEMS = [
+  { barcode: "LOOSE001", name: "Rice", unit: "kg" },
+  { barcode: "LOOSE002", name: "Sugar", unit: "kg" },
+  { barcode: "LOOSE003", name: "Dal (Toor)", unit: "kg" },
+  { barcode: "LOOSE004", name: "Dal (Chana)", unit: "kg" },
+  { barcode: "LOOSE005", name: "Wheat Flour", unit: "kg" },
+  { barcode: "LOOSE006", name: "Peanuts", unit: "kg" },
+  { barcode: "LOOSE007", name: "Maida", unit: "kg" },
+  { barcode: "LOOSE008", name: "Sooji (Rava)", unit: "kg" },
+  { barcode: "LOOSE009", name: "Poha", unit: "kg" },
+  { barcode: "LOOSE010", name: "Salt", unit: "kg" },
+  { barcode: "LOOSE011", name: "Cooking Oil", unit: "litre" },
+  { barcode: "LOOSE012", name: "Coconut Oil", unit: "litre" },
+  { barcode: "LOOSE013", name: "Jaggery", unit: "kg" },
+  { barcode: "LOOSE014", name: "Tea Powder", unit: "kg" },
+  { barcode: "LOOSE015", name: "Other Loose Item", unit: "kg", blank: true },
+];

@@ -396,3 +396,60 @@ body {
 .split-label { font-size: 11px; opacity: 0.8; }
 .split-amt { font-size: 16px; font-weight: 800; }
 .split-divider { width: 1px; height: 50px; background: rgba(255,255,255,0.3); }
+/* ---------- Modal ---------- */
+.modal-backdrop {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex; align-items: flex-end; justify-content: center;
+  z-index: 50;
+}
+.modal-card {
+  background: white; width: 100%; max-width: 430px;
+  border-radius: 20px 20px 0 0;
+  padding: 22px 18px 26px;
+  max-height: 92vh; overflow-y: auto;
+}
+.modal-title { font-size: 18px; font-weight: 700; color: #1a472a; }
+.modal-sub { font-size: 12px; color: #888; margin: 4px 0 8px; line-height: 1.5; }
+.modal-label { display: block; font-size: 12px; font-weight: 600; color: #555; margin: 12px 0 4px; }
+.modal-input {
+  width: 100%; padding: 12px 14px;
+  border: 1.5px solid #e0e0e0; border-radius: 10px;
+  font-size: 15px; background: #fafafa; color: #222;
+}
+.modal-row { display: flex; gap: 8px; }
+.modal-row .modal-input { flex: 1; min-width: 0; }
+.modal-total {
+  margin-top: 14px; background: #e8f5e9; color: #1a472a;
+  border-radius: 10px; padding: 12px;
+  display: flex; justify-content: space-between;
+  font-weight: 700; font-size: 16px;
+}
+.modal-check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: #444; }
+.modal-actions { display: flex; gap: 10px; margin-top: 18px; }
+
+/* Chips and quick items */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  padding: 7px 12px; border-radius: 100px;
+  border: 1.5px solid #1a472a; background: white; color: #1a472a;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.quick-wrap { margin-bottom: 14px; }
+.quick-title { font-size: 12px; font-weight: 600; color: #666; margin-bottom: 6px; }
+
+.outline-btn {
+  width: 100%; padding: 12px; margin-bottom: 14px;
+  border: 2px solid #1a472a; background: white; color: #1a472a;
+  border-radius: 12px; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+
+.toast {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  background: #1a472a; color: white;
+  padding: 8px 16px; border-radius: 100px;
+  font-size: 13px; z-index: 60;
+}
+
+.bill-item .item-name { white-space: normal; }
+.admin-form input { color: #222; }
