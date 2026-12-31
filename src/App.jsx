@@ -5,6 +5,7 @@ import Bill from "./Bill";
 import ItemModal from "./ItemModal";
 import LooseBarcodes from "./LooseBarcodes";
 import { LOOSE_ITEMS } from "./looseItems";
+import { shopEmail } from "./auth";
 import { supabase } from "./supabase";
 import "./App.css";
 
@@ -48,6 +49,7 @@ const lookupName = async (barcode) => {
 };
 
 function App() {
+  const [authReady, setAuthReady] = useState(false);
   const [shop, setShop] = useState(null);
   const [activeTab, setActiveTab] = useState("billing");
   const [billItems, setBillItems] = useState([]);
@@ -72,9 +74,32 @@ function App() {
   const [adminPrice, setAdminPrice] = useState("");
   const scanLock = useRef(false);
 
+  /* ---------- login session ---------- */
   useEffect(() => {
-    const saved = localStorage.getItem("kirana-shop");
-    if (saved) setShop(JSON.parse(saved));
+    // Older versions saved the whole shop record (including the password) here. Remove it.
+    localStorage.removeItem("kirana-shop");
+
+    let active = true;
+
+    supabase.auth.getSession().then(async ({ data }) => {
+      if (data.session) {
+        const { data: shopRow } = await supabase
+          .from("shops").select("*")
+          .eq("id", data.session.user.id)
+          .maybeSingle();
+        if (active && shopRow) setShop(shopRow);
+      }
+      if (active) setAuthReady(true);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") setShop(null);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -82,12 +107,11 @@ function App() {
   }, [shop]);
 
   const handleLogin = (shopData) => {
-    localStorage.setItem("kirana-shop", JSON.stringify(shopData));
     setShop(shopData);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem("kirana-shop");
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
     setShop(null);
     setBillItems([]);
   };
@@ -206,10 +230,14 @@ function App() {
     const barcode = modal.barcode;
     setModal(null);
     addItemToBill(barcode, name, price);
+    // Insert only: shops can add new barcodes but cannot overwrite existing shared prices.
+    // Error 23505 just means another shop added the same barcode a moment ago.
     const { error } = await supabase
       .from("master_products")
-      .upsert([{ barcode, name, price, is_loose: false }], { onConflict: "barcode" });
-    if (error) alert("Added to the bill, but could not save for next time: " + error.message);
+      .insert([{ barcode, name, price, is_loose: false }]);
+    if (error && error.code !== "23505") {
+      alert("Added to the bill, but could not save for next time: " + error.message);
+    }
   };
 
   const variantsKey = (barcode) => `kq-variants-${shop.id}-${barcode}`;
@@ -298,14 +326,21 @@ function App() {
     setTodayBills(data || []);
   };
 
-  const checkPassword = () => {
-    if (passwordInput === shop.password) {
-      setShowSummary(true);
-      setWrongPassword(false);
-      loadTodaySales();
-    } else {
+  /* The Sales tab asks for the login password again; it is checked by the server. */
+  const checkPassword = async () => {
+    if (!passwordInput) return;
+    const { error } = await supabase.auth.signInWithPassword({
+      email: shopEmail(shop.phone),
+      password: passwordInput,
+    });
+    if (error) {
       setWrongPassword(true);
+      return;
     }
+    setWrongPassword(false);
+    setPasswordInput("");
+    setShowSummary(true);
+    loadTodaySales();
   };
 
   const todayTotal = todayBills.reduce((s, b) => s + Number(b.total), 0);
@@ -343,6 +378,14 @@ function App() {
   };
 
   /* ---------- screens ---------- */
+  if (!authReady) {
+    return (
+      <div className="app">
+        <p className="placeholder-text" style={{ margin: "40px 20px" }}>Loading…</p>
+      </div>
+    );
+  }
+
   if (!shop) return <Login onLogin={handleLogin} />;
 
   if (showLooseBarcodes) {

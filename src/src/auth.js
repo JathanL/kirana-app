@@ -1,0 +1,1 @@
+export const shopEmail = (phone) => `${String(phone).trim()}@kiranaquick.app`;
