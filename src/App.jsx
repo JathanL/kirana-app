@@ -13,6 +13,40 @@ const manualCode = (name) => "MANUAL_" + name.trim().toLowerCase().replace(/\s+/
 const parseTime = (ts) =>
   new Date(ts.endsWith("Z") || ts.includes("+") ? ts : ts + "Z");
 
+/* Free open barcode databases: food, beauty/hygiene, and general products */
+const LOOKUP_SOURCES = [
+  "https://world.openfoodfacts.org",
+  "https://world.openbeautyfacts.org",
+  "https://world.openproductsfacts.org",
+];
+
+const lookupName = async (barcode) => {
+  const results = await Promise.all(
+    LOOKUP_SOURCES.map(async (base) => {
+      try {
+        const res = await fetch(`${base}/api/v0/product/${barcode}.json`);
+        const data = await res.json();
+        if (data.status !== 1 || !data.product) return "";
+        const p = data.product;
+        let name = (p.product_name || "").trim();
+        if (!name) return "";
+        const brand = (p.brands || "").split(",")[0].trim();
+        const qty = (p.quantity || "").trim();
+        if (brand && !name.toLowerCase().includes(brand.toLowerCase())) {
+          name = `${brand} ${name}`;
+        }
+        if (qty && !name.toLowerCase().includes(qty.toLowerCase())) {
+          name = `${name} ${qty}`;
+        }
+        return name;
+      } catch {
+        return "";
+      }
+    })
+  );
+  return results.find(Boolean) || "";
+};
+
 function App() {
   const [shop, setShop] = useState(null);
   const [activeTab, setActiveTab] = useState("billing");
@@ -83,6 +117,32 @@ function App() {
     setBillItems((prev) => prev.filter((i) => i.barcode !== barcode));
   };
 
+  /* Change a price on the bill. If saveForShop is true, it is also saved as
+     this shop's own price, so it loads that way on the next scan. */
+  const applyPrice = async (item, saveForShop) => {
+    const newPrice = parseFloat(editPrice);
+    setEditingItem(null);
+    if (isNaN(newPrice) || newPrice <= 0) return;
+
+    setBillItems((prev) =>
+      prev.map((i) => (i.barcode === item.barcode ? { ...i, price: newPrice } : i))
+    );
+
+    if (saveForShop) {
+      const { error } = await supabase
+        .from("products")
+        .upsert(
+          [{ barcode: item.barcode, name: item.name, price: newPrice, shop_id: shop.id }],
+          { onConflict: "shop_id,barcode" }
+        );
+      if (error) {
+        alert("Price changed on this bill, but could not be saved: " + error.message);
+      } else {
+        loadQuickItems();
+      }
+    }
+  };
+
   const total =
     Math.round(billItems.reduce((s, i) => s + i.price * i.qty, 0) * 100) / 100;
 
@@ -102,7 +162,7 @@ function App() {
 
     setLooking(true);
     try {
-      // 2. This shop's own saved products
+      // 2. This shop's own saved products (including its own edited prices)
       const own = await supabase
         .from("products").select("*")
         .eq("barcode", barcode).eq("shop_id", shop.id)
@@ -131,17 +191,8 @@ function App() {
         return;
       }
 
-      // 4. Unknown: try to suggest a name from the internet, then ask once
-      let suggested = "";
-      try {
-        const res = await fetch(
-          `https://world.openfoodfacts.org/api/v0/product/${barcode}.json`
-        );
-        const data = await res.json();
-        if (data.status === 1) suggested = data.product.product_name || "";
-      } catch {
-        /* ignore - user can type the name */
-      }
+      // 4. Unknown: suggest a name from the open databases, then ask once
+      const suggested = await lookupName(barcode);
       setModal({ mode: "new", barcode, name: suggested });
     } catch (err) {
       alert("Could not reach the server: " + err.message);
@@ -372,7 +423,7 @@ function App() {
                       <p className="item-name">{item.name}</p>
                       {!item.isLoose &&
                         (editingItem === item.barcode ? (
-                          <div style={{ display: "flex", gap: "6px", alignItems: "center", marginTop: "4px" }}>
+                          <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "4px" }}>
                             <span style={{ fontSize: "12px" }}>₹</span>
                             <input
                               type="number"
@@ -382,22 +433,16 @@ function App() {
                               autoFocus
                             />
                             <button
-                              onClick={() => {
-                                const newPrice = parseFloat(editPrice);
-                                if (!isNaN(newPrice)) {
-                                  setBillItems((prev) =>
-                                    prev.map((i) =>
-                                      i.barcode === item.barcode ? { ...i, price: newPrice } : i
-                                    )
-                                  );
-                                }
-                                setEditingItem(null);
-                              }}
-                              style={{ background: "#1a472a", color: "white", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", cursor: "pointer" }}
-                            >✓</button>
+                              onClick={() => applyPrice(item, false)}
+                              style={{ background: "#1a472a", color: "white", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "12px", cursor: "pointer" }}
+                            >✓ Bill only</button>
+                            <button
+                              onClick={() => applyPrice(item, true)}
+                              style={{ background: "white", color: "#1a472a", border: "1.5px solid #1a472a", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", cursor: "pointer" }}
+                            >💾 Save</button>
                             <button
                               onClick={() => setEditingItem(null)}
-                              style={{ background: "#eee", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "12px", cursor: "pointer" }}
+                              style={{ background: "#eee", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "12px", cursor: "pointer" }}
                             >✕</button>
                           </div>
                         ) : (
@@ -537,7 +582,10 @@ function App() {
             </div>
 
             <div style={{ marginTop: "20px" }}>
-              <p className="admin-list-title">Your saved items ({productList.length})</p>
+              <p className="admin-list-title">Your saved items and prices ({productList.length})</p>
+              <p style={{ fontSize: "12px", color: "#888", marginBottom: "10px" }}>
+                Prices saved here are used for your shop only. Delete an item to go back to the shared price.
+              </p>
               {productList.length === 0 ? (
                 <p className="placeholder-text">No items saved yet</p>
               ) : (
